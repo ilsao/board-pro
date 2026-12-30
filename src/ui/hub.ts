@@ -1,4 +1,5 @@
 // Board Pro — Full-width custom editor Hub (Command Room + Daily/Weekly Worklog + 4-column Todo Kanban).
+import { remoteStateLabel, todoLocation, workspaceOptions } from './todoWorkspaces'
 import type { OrcaFrameApi } from 'orca/frame'
 import type {
   BoardSnapshot,
@@ -715,10 +716,7 @@ function renderWorklogView(): void {
 // --- Todo Kanban View ---
 function syncTodoSelects(): void {
   if (!todos) return
-  const wsHtml = [
-    `<option value="">${esc(t('hub.todo.anyWorkspace'))}</option>`,
-    ...todos.workspaces.map((w) => `<option value="${esc(w.id)}">${esc(w.project)} / ${esc(w.name)}</option>`)
-  ].join('')
+  const wsHtml = workspaceOptions(todos, '', true)
   if (todoWorkspaceSel.innerHTML !== wsHtml) {
     const cur = todoWorkspaceSel.value
     todoWorkspaceSel.innerHTML = wsHtml
@@ -744,7 +742,7 @@ function renderKanbanCard(item: TodoItem, snap: TodoSnapshot): string {
   const wsList = snap.workspaces || []
   const agentList = snap.agents.length > 0 ? snap.agents : ['antigravity', 'codex', 'claude']
   const savedSel = dispatchSelections.get(item.id) || {
-    workspaceId: item.workspaceId || wsList[0]?.id || '',
+    workspaceId: item.workspaceId || wsList.find(w => !w.host)?.id || '',
     agent: item.linkedAgent || agentList[0] || 'antigravity'
   }
 
@@ -758,16 +756,7 @@ function renderKanbanCard(item: TodoItem, snap: TodoSnapshot): string {
     ? `
       <div class="dispatch-inline">
         <select class="select-input${dispatchErr ? ' is-field-invalid' : ''}" style="width:100%;flex:none;" data-k-ws="${esc(item.id)}"${dispatchInvalidAttrs}>
-          ${
-            wsList.length === 0
-              ? `<option value="">${esc(t('panel.todo.noWorkspaces'))}</option>`
-              : wsList
-                  .map(
-                    (w) =>
-                      `<option value="${esc(w.id)}"${w.id === savedSel.workspaceId ? ' selected' : ''}>${esc(w.project)} / ${esc(w.name)}</option>`
-                  )
-                  .join('')
-          }
+          ${workspaceOptions(snap, savedSel.workspaceId)}
         </select>
         ${renderInlineFieldError(dispatchErrId, dispatchErr)}
         <div class="btn-row">
@@ -793,7 +782,7 @@ function renderKanbanCard(item: TodoItem, snap: TodoSnapshot): string {
       ? `<button class="badge badge-neutral" type="button" data-k-action="cycle-prio" data-id="${esc(item.id)}" data-priority="high" title="${esc(t('panel.todo.prioHighSetTitle'))}">${esc(todoPriorityLabel('low'))}</button>`
       : `<button class="icon-btn" style="width:20px;height:20px;" type="button" data-k-action="cycle-prio" data-id="${esc(item.id)}" data-priority="high" title="${esc(t('panel.todo.prioHighSetTitle'))}" aria-label="${esc(t('panel.todo.prioHighSetTitle'))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.4 1.7 3.4 3.8.5-2.75 2.7.65 3.8L8 11l-3.4 1.8.65-3.8L2.5 6.3l3.8-.5z" /></svg></button>`
 
-  const locLabel = [item.project, item.workspaceName].filter(Boolean).join(' / ')
+  const locLabel = todoLocation(item, snap)
   const createdLabel = formatTodoDate(item.createdAt)
   const createdFull = item.createdAt ? `${formatLocalDayString(item.createdAt)} ${formatClock(item.createdAt)}` : ''
 
@@ -808,6 +797,7 @@ function renderKanbanCard(item: TodoItem, snap: TodoSnapshot): string {
         <span class="card-meta-left">${esc(locLabel || t('panel.todo.unbindWorkspace'))}${item.linkedAgent ? ` · ${esc(agentLabel(item.linkedAgent))}` : ''}</span>
         ${createdLabel ? `<span class="card-time" title="${esc(t('panel.todo.addedAt', { time: createdFull }))}">${esc(createdLabel)}</span>` : ''}
       </div>
+      ${remoteStateLabel(item, snap)}
       ${dispatchPanel}
       <div class="btn-row" style="justify-content: space-between;">
         <div class="btn-row">
@@ -1452,16 +1442,16 @@ kanbanGridEl.addEventListener('change', (ev) => {
   const sel = ev.target as HTMLSelectElement
   if (sel.dataset.kWs) {
     const id = sel.dataset.kWs
-    const prev = dispatchSelections.get(id) || { workspaceId: '', agent: 'antigravity' }
-    dispatchSelections.set(id, { ...prev, workspaceId: sel.value })
+    const agent = sel.closest('.dispatch-inline')?.querySelector<HTMLSelectElement>('[data-k-agent]')?.value
+    dispatchSelections.set(id, { workspaceId: sel.value, agent: agent || 'antigravity' })
     if (todoDispatchErrors.has(id)) {
       todoDispatchErrors.delete(id)
       renderTodoKanban()
     }
   } else if (sel.dataset.kAgent) {
     const id = sel.dataset.kAgent
-    const prev = dispatchSelections.get(id) || { workspaceId: '', agent: 'antigravity' }
-    dispatchSelections.set(id, { ...prev, agent: sel.value })
+    const workspaceId = sel.closest('.dispatch-inline')?.querySelector<HTMLSelectElement>('[data-k-ws]')?.value
+    dispatchSelections.set(id, { workspaceId: workspaceId || '', agent: sel.value })
   }
 })
 
@@ -1500,7 +1490,7 @@ kanbanGridEl.addEventListener('click', async (ev) => {
     const wsEl = kanbanGridEl.querySelector<HTMLSelectElement>(`[data-k-ws="${CSS.escape(id)}"]`)
     const agEl = kanbanGridEl.querySelector<HTMLSelectElement>(`[data-k-agent="${CSS.escape(id)}"]`)
     const item = todos.items.find((tItem) => tItem.id === id)
-    const workspaceId = wsEl?.value || item?.workspaceId || todos.workspaces[0]?.id || ''
+    const workspaceId = wsEl?.value || ''
     const agent = agEl?.value || item?.linkedAgent || todos.agents[0] || 'antigravity'
     const wsValidation = validateTodoWorkspace(workspaceId)
     if (!wsValidation.ok) {

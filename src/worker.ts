@@ -52,6 +52,7 @@ import type {
   WorkspaceScopeSetting
 } from './protocol'
 import { LANGUAGE_STORAGE_KEY, getLocale, localizeSentinelText, normalizeLocale, setLocale, t, type Locale } from './i18n/index'
+import { isRemoteTodo, REMOTE_TODO_TTL } from './remoteTodos'
 import { createUtteranceIndexStore } from './utteranceIndex'
 import { searchBoardCards } from './utteranceSearch'
 import { computeDoneAuthoritativeCounts, queryDonePage } from './donePagination'
@@ -733,6 +734,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   let worklogLoaded = false
   let cachedWorklog: PersistedWorklogStore = emptyWorklogStore()
   let lastHistorySyncAt = 0
+  const dispatchingTodos = new Set<string>()
+  let lastRemoteCheck = 0
+  let lastRemoteDigest = ''
   let todoLoaded = false
   let cachedTodos: PersistedTodoStore = emptyTodoStore()
   let titleLedgerLoaded = false
@@ -1169,15 +1173,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildWorklogSnapshot(store, now, 14)
   }
 
-  async function buildTodoSnapshotView(): Promise<TodoSnapshot> {
+  // Keep paired addresses out of editor.open, git and all other host-local operations.
+  async function buildTodoSnapshotView(refresh = false): Promise<TodoSnapshot> {
     await ensureTodosLoaded()
-    const workspaces = await listHostWorkspaces()
+    const [workspaces, remote] = await Promise.all([listHostWorkspaces(), cli.remoteTodos?.list(refresh)])
     const wsOptions: TodoWorkspaceOption[] = workspaces.map((w) => ({
       id: w.id,
       name: w.name,
       project: w.project,
       kind: w.kind
     }))
+    const remoteStates: NonNullable<TodoSnapshot['remoteStates']> = {}
+    if (remote) {
+      for (const target of remote.targets.values()) wsOptions.push(target.option)
+      for (const item of Object.values(cachedTodos.items)) {
+        if (item.status !== 'doing' || !item.linkedSessionId || !item.workspaceId || !isRemoteTodo(item.workspaceId)) continue
+        remoteStates[item.id] = remote.targets.get(item.workspaceId)?.states.get(item.linkedSessionId) ?? 'unknown'
+      }
+    }
     const agentSet = new Set<string>(DEFAULT_DISPATCH_AGENTS)
     for (const s of liveSessions) {
       if (s.agent) agentSet.add(s.agent)
@@ -1185,9 +1198,25 @@ export default function activate(orca: OrcaWorkerApi): void {
     return {
       items: sortTodos(Object.values(cachedTodos.items)),
       workspaces: wsOptions,
+      ...(remote?.unavailable.length ? { unavailableHosts: remote.unavailable } : {}),
+      ...(Object.keys(remoteStates).length ? { remoteStates } : {}),
       agents: [...agentSet],
       updatedAt: Date.now()
     }
+  }
+
+  async function syncRemoteTodoStates(): Promise<void> {
+    if (!cli.remoteTodos || Date.now() - lastRemoteCheck < REMOTE_TODO_TTL) return
+    await ensureTodosLoaded()
+    if (!Object.values(cachedTodos.items).some(item =>
+      item.status === 'doing' && item.linkedSessionId && isRemoteTodo(item.workspaceId)
+    )) return
+    lastRemoteCheck = Date.now()
+    const snapshot = await buildTodoSnapshotView()
+    const digest = JSON.stringify([snapshot.remoteStates, snapshot.unavailableHosts, snapshot.workspaces])
+    if (disposed || digest === lastRemoteDigest) return
+    lastRemoteDigest = digest
+    orca.panels.post('todo.changed', snapshot)
   }
 
   function ensureGitExcludeForHub(repoRoot: string): void {
@@ -3287,6 +3316,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ensureStoreLoaded()
     const push = options?.push !== false
     const nowStart = Date.now()
+    if (!isTestAdapter) void syncRemoteTodoStates().catch(() => undefined)
     const needSlowByInterval = lastSlowTrackAt === 0 || nowStart - lastSlowTrackAt >= SLOW_TRACK_INTERVAL_MS
     let effectiveTrack: 'fast' | 'slow' = options?.track === 'slow' || needSlowByInterval ? 'slow' : 'fast'
     let forceOrchestration = Boolean(options?.forceOrchestration)
@@ -4626,7 +4656,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     await ensureTodosLoaded()
     const linkedTodo = Object.values(cachedTodos.items).find(
-      (t) => t.status === 'doing' && t.linkedSessionId && bareSessionId(t.linkedSessionId) === bareSessionId(session.id)
+      (t) => !isRemoteTodo(t.workspaceId) && t.status === 'doing' && t.linkedSessionId &&
+        bareSessionId(t.linkedSessionId) === bareSessionId(session.id)
     )
     if (linkedTodo) {
       const tRes = updateTodo(cachedTodos, { id: linkedTodo.id, status: 'done' }, now)
@@ -7650,8 +7681,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('todo.get', async (): Promise<TodoSnapshot> => {
-    return buildTodoSnapshotView()
+  orca.panels.handle('todo.get', async (input): Promise<TodoSnapshot> => {
+    return buildTodoSnapshotView(input?.refresh)
   })
 
   orca.panels.handle('todo.create', async (input): Promise<TodoMutationResult> => {
@@ -7661,7 +7692,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       let workspaceName = input.workspaceName ?? null
       let project = input.project ?? null
       if (input.workspaceId && (!workspaceName || !project)) {
-        const ws = (await listHostWorkspaces()).find((w) => w.id === input.workspaceId)
+        const ws = isRemoteTodo(input.workspaceId)
+          ? (await cli.remoteTodos?.list())?.targets.get(input.workspaceId)?.option
+          : (await listHostWorkspaces()).find((w) => w.id === input.workspaceId)
         if (ws) {
           workspaceName = workspaceName || ws.name
           project = project || ws.project
@@ -7714,13 +7747,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     const cleanAgent = (agent || '').trim() || 'antigravity'
     if (!cleanWs) return { ok: false, message: t('worker.todo.selectWorkspace') }
 
-    const ws = (await listHostWorkspaces()).find((w) => w.id === cleanWs)
+    if (dispatchingTodos.has(id)) return { ok: false, message: t('remote.busy') }
+    dispatchingTodos.add(id)
     try {
-      const launched = await orca.host.call('agent.launch', {
-        workspaceId: cleanWs,
-        agent: cleanAgent,
-        prompt: buildTodoPrompt(target)
-      })
+      const prompt = buildTodoPrompt(target)
+      let ws: TodoWorkspaceOption | undefined
+      let launched: { terminalId: string }
+      if (isRemoteTodo(cleanWs)) {
+        if (!cli.remoteTodos) throw new Error(t('remote.unavailable'))
+        const remote = await cli.remoteTodos.launch(cleanWs, cleanAgent, prompt)
+        ws = remote.workspace
+        launched = remote
+      } else {
+        ws = (await listHostWorkspaces()).find(w => w.id === cleanWs)
+        launched = await orca.host.call('agent.launch', { workspaceId: cleanWs, agent: cleanAgent, prompt })
+      }
       const now = Date.now()
       const next = markTodoDispatched(
         cachedTodos,
@@ -7734,7 +7775,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         },
         now
       )
-      await persistTodos(next.store)
+      if (!next.item || !(await persistTodos(next.store))) {
+        return { ok: false, message: t('remote.notSaved'), terminalId: launched.terminalId }
+      }
       const snapshot = await buildTodoSnapshotView()
       orca.panels.post('todo.changed', snapshot)
       if (!isTestAdapter) scheduleDebouncedRefresh({ track: 'fast' })
@@ -7747,6 +7790,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     } catch (err) {
       return { ok: false, message: t('worker.todo.dispatchFailed', { error: (err as Error).message }) }
+    } finally {
+      dispatchingTodos.delete(id)
     }
   })
 

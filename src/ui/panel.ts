@@ -1,5 +1,6 @@
 // Board Pro — 320px sidebar panel (Review Board + Daily Worklog + Todo Dispatch).
 // Uses persistent Odometer counters for 60fps rolling digits and a fixed bottom-right toast dock.
+import { remoteStateLabel, todoLocation, workspaceOptions } from './todoWorkspaces'
 import type { OrcaFrameApi } from 'orca/frame'
 import type {
   AnswerNeedsYouResult,
@@ -4464,7 +4465,7 @@ function renderTodoCardMini(item: TodoItem, snap: TodoSnapshot): string {
   const wsList = snap.workspaces || []
   const agentList = snap.agents.length > 0 ? snap.agents : ['antigravity', 'codex', 'claude']
   const savedSel = dispatchSelections.get(item.id) || {
-    workspaceId: item.workspaceId || wsList[0]?.id || '',
+    workspaceId: item.workspaceId || wsList.find(w => !w.host)?.id || '',
     agent: item.linkedAgent || agentList[0] || 'antigravity'
   }
 
@@ -4478,16 +4479,7 @@ function renderTodoCardMini(item: TodoItem, snap: TodoSnapshot): string {
     ? `
       <div class="dispatch-inline">
         <select class="select-input${dispatchErr ? ' is-field-invalid' : ''}" style="width:100%;flex:none;" data-dispatch-ws="${esc(item.id)}"${dispatchInvalidAttrs}>
-          ${
-            wsList.length === 0
-              ? `<option value="">${esc(t('panel.todo.noWorkspaces'))}</option>`
-              : wsList
-                  .map(
-                    (w) =>
-                      `<option value="${esc(w.id)}"${w.id === savedSel.workspaceId ? ' selected' : ''}>${esc(w.project)} / ${esc(w.name)}</option>`
-                  )
-                  .join('')
-          }
+          ${workspaceOptions(snap, savedSel.workspaceId)}
         </select>
         ${renderInlineFieldError(dispatchErrId, dispatchErr)}
         <div class="btn-row">
@@ -4513,7 +4505,7 @@ function renderTodoCardMini(item: TodoItem, snap: TodoSnapshot): string {
       ? `<button class="badge badge-neutral" type="button" data-action="todo-cycle-prio" data-id="${esc(item.id)}" data-priority="high" title="${esc(t('panel.todo.prioHighSetTitle'))}">${esc(todoPriorityLabel('low'))}</button>`
       : `<button class="icon-btn" style="width:20px;height:20px;" type="button" data-action="todo-cycle-prio" data-id="${esc(item.id)}" data-priority="high" title="${esc(t('panel.todo.prioHighSetTitle'))}" aria-label="${esc(t('panel.todo.prioHighSetTitle'))}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.4 1.7 3.4 3.8.5-2.75 2.7.65 3.8L8 11l-3.4 1.8.65-3.8L2.5 6.3l3.8-.5z" /></svg></button>`
 
-  const locLabel = [item.project, item.workspaceName].filter(Boolean).join(' / ')
+  const locLabel = todoLocation(item, snap)
   const createdLabel = formatTodoDate(item.createdAt)
   const createdFull = item.createdAt ? `${formatLocalDayString(item.createdAt)} ${formatClock(item.createdAt)}` : ''
 
@@ -4530,6 +4522,7 @@ function renderTodoCardMini(item: TodoItem, snap: TodoSnapshot): string {
         <span class="card-meta-left">${esc(locLabel || t('panel.todo.unbindWorkspace'))}${item.linkedAgent ? ` · ${esc(agentLabel(item.linkedAgent))}` : ''}</span>
         ${createdLabel ? `<span class="card-time" title="${esc(t('panel.todo.addedAt', { time: createdFull }))}">${esc(createdLabel)}</span>` : ''}
       </div>
+      ${remoteStateLabel(item, snap)}
       ${dispatchHtml}
       <div class="btn-row">
         <div class="btn-grid cols-2">
@@ -5826,7 +5819,7 @@ todoQuickForm.addEventListener('submit', async (ev) => {
   await submitGuard.run('todo:quick-create', async () => {
     todoQuickInput.disabled = true
     try {
-      const focusedWs = todos?.workspaces.find((w) => w.name === board?.focusedWorkspace)
+      const focusedWs = todos?.workspaces.find((w) => !w.host && w.name === board?.focusedWorkspace)
       const res = await orca.plugin.request('todo.create', {
         title,
         workspaceId: focusedWs?.id ?? null,
@@ -6799,16 +6792,16 @@ todoListEl.addEventListener('change', (ev) => {
   const sel = ev.target as HTMLSelectElement
   if (sel.dataset.dispatchWs) {
     const id = sel.dataset.dispatchWs
-    const prev = dispatchSelections.get(id) || { workspaceId: '', agent: 'antigravity' }
-    dispatchSelections.set(id, { ...prev, workspaceId: sel.value })
+    const agent = sel.closest('.dispatch-inline')?.querySelector<HTMLSelectElement>('[data-dispatch-agent]')?.value
+    dispatchSelections.set(id, { workspaceId: sel.value, agent: agent || 'antigravity' })
     if (todoDispatchErrors.has(id)) {
       todoDispatchErrors.delete(id)
       renderTodoView()
     }
   } else if (sel.dataset.dispatchAgent) {
     const id = sel.dataset.dispatchAgent
-    const prev = dispatchSelections.get(id) || { workspaceId: '', agent: 'antigravity' }
-    dispatchSelections.set(id, { ...prev, agent: sel.value })
+    const workspaceId = sel.closest('.dispatch-inline')?.querySelector<HTMLSelectElement>('[data-dispatch-ws]')?.value
+    dispatchSelections.set(id, { workspaceId: workspaceId || '', agent: sel.value })
   }
 })
 
@@ -6860,7 +6853,7 @@ todoListEl.addEventListener('click', async (ev) => {
   } else if (action === 'todo-dispatch-run') {
     const wsEl = todoListEl.querySelector<HTMLSelectElement>(`[data-dispatch-ws="${CSS.escape(id)}"]`)
     const agEl = todoListEl.querySelector<HTMLSelectElement>(`[data-dispatch-agent="${CSS.escape(id)}"]`)
-    const workspaceId = wsEl?.value || item.workspaceId || todos.workspaces[0]?.id || ''
+    const workspaceId = wsEl?.value || ''
     const agent = agEl?.value || item.linkedAgent || todos.agents[0] || 'antigravity'
     const wsValidation = validateTodoWorkspace(workspaceId)
     if (!wsValidation.ok) {

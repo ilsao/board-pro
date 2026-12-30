@@ -1,6 +1,7 @@
 // Local Orca CLI adapter for dual-track session collection (fast agent-list + slow worktree-ps + conditional slim --full orchestration),
 // authoritative Bot topic titles & Home Chat resolution, native chat tab/bot focus, reply reading, and quick replies.
 import { execFile } from 'node:child_process'
+import { createRemoteTodos } from './remoteTodos'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -135,6 +136,7 @@ export interface AnswerNeedsYouItemOptions {
 }
 
 export interface OrcaCliAdapter {
+  remoteTodos?: ReturnType<typeof createRemoteTodos>
   /** Authoritative session collection returning explicit `partialSnapshot` flag and canonical `CollectedWorldFacts`. */
   listSessionsWithMeta(options?: ListSessionsOptions): Promise<CollectedSessionsResult>
   /** Collects a pure, bucket-free `CollectedWorldFacts` snapshot (Fast Track sets `partialSnapshot: true`). */
@@ -8835,6 +8837,7 @@ export function createOrcaCliAdapter(deps?: CreateOrcaCliAdapterDeps): OrcaCliAd
   }
 
   return {
+    remoteTodos: createRemoteTodos(runJson, getNow),
     async listSessionsWithMeta(options?: ListSessionsOptions): Promise<CollectedSessionsResult> {
       return collectSessionsWithFacts(options)
     },

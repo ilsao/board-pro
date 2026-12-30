@@ -903,7 +903,10 @@ export interface TodoItem {
   completedAt?: number | null
 }
 
+export type TodoRemoteState = 'working' | 'waiting' | 'review' | 'failed' | 'unknown'
+
 export interface TodoWorkspaceOption {
+  host?: string
   id: string
   name: string
   project: string
@@ -911,6 +914,8 @@ export interface TodoWorkspaceOption {
 }
 
 export interface TodoSnapshot {
+  unavailableHosts?: string[]
+  remoteStates?: Record<string, TodoRemoteState>
   items: TodoItem[]
   workspaces: TodoWorkspaceOption[]
   agents: string[]

@@ -1,5 +1,16 @@
 # Board Pro
 
+## Paired servers in this fork
+
+In **Todo Kanban** or the sidebar, expand a task and choose a server and workspace before clicking **Launch Agent**. The Hub also offers a default workspace when creating a Todo. Use **Refresh** after pairing or reconnecting a server. Opening an existing `.boardpro` file works in a remote project.
+
+- Discovery uses the desktop Orca CLI's pairing list and each server's `worktree ps` addresses. Only the Todo picker includes these remote entries. Filesystem operations and the rest of the review board keep their existing scope.
+- A remote launch sends the task title and notes to the selected server. The worker checks its address again before sending. If delivery is uncertain, check the server before trying again. There is no automatic retry or local fallback.
+- While a linked item is in progress, the worker checks its session on the existing poll cycle, at most once every 15 seconds in the background. A successful turn appears as **Ready for review**. Mark the Todo done after checking the result. Missing sessions and lost connections never complete a task.
+- Development installs use `local.board-pro`. The marketplace install uses `chaoc2624.board-pro`. They store separate copies of the Todo list. Switching versions does not synchronize subsequent changes. To revert, disable the development version and re-enable the marketplace version, keeping both data directories.
+
+The original Board Pro documentation follows.
+
 [English](#english) | [简体中文](#简体中文)
 
 ![Board Pro Cover](./assets/cover.png)

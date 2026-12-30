@@ -15,6 +15,10 @@ Keep changes aligned with Path B SSOT (`src/domain/*`). Every rule below is pair
 | **Subtree completion watermarks wake parents on `NO_REPLY` without resurrecting pre-upgrade legacy Done cards** | `src/domain/graph.ts` (`computeSubtreeCompletionWatermarkById`) + `src/domain/engine.ts` (`resolveEffectiveAckedAt`) | Regression: `src/domain/__tests__/crossBotSubtreeRollup.test.ts`. |
 | **UI Working tab must consume `workingTree` (`attachment` / `roots` / `orphanRoots` / `nodesById`) directly — zero secondary parent/child graph construction** | `src/domain/projection.ts` + `src/ui/runningGrouping.ts` (`buildRunningHierarchy`) | Invariant: **I11** & **I13** in `invariantChecker.ts`. Regression: `src/ui/polymorphicViews.test.ts`, `src/ui/runningGrouping.test.ts`. |
 
+## Paired servers in Todo Dispatch
+
+Use only the matching paired environment and the exact worktree address returned by the CLI. Keep remote entries out of local file operations. Never retry an uncertain launch or fall back to the local host. Keep the v1 Todo store readable. `src/remoteTodos.test.ts` covers these rules, including host collisions and persistence.
+
 ## Verification Gate (Run Before Merge)
 
 ```bash
